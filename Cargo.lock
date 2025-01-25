@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "addr2line"
-version = "0.24.2"
+version = "0.22.0"
 dependencies = [
  "auxiliary",
  "backtrace",
@@ -14,7 +14,7 @@ dependencies = [
  "criterion",
  "fallible-iterator",
  "findshlibs",
- "gimli",
+ "gimli 0.31.1 (git+https://github.com/jyn514/gimli?branch=shared-attrs)",
  "libtest-mimic",
  "memmap2",
  "object",
@@ -31,7 +31,7 @@ version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfbe277e56a376000877090da837660b4427aad530e3028d44e0bffe4f89a1c1"
 dependencies = [
- "gimli",
+ "gimli 0.31.1 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -120,7 +120,7 @@ version = "0.3.74"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d82cb332cdfaed17ae235a638438ac4d4839913cc2af585c3c6746e8f8bee1a"
 dependencies = [
- "addr2line 0.24.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "addr2line 0.24.2",
  "cfg-if",
  "libc",
  "miniz_oxide",
@@ -382,6 +382,11 @@ name = "gimli"
 version = "0.31.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07e28edb80900c19c28f1072f2e8aeca7fa06b23cd4169cefe1af5aa3260783f"
+
+[[package]]
+name = "gimli"
+version = "0.31.1"
+source = "git+https://github.com/jyn514/gimli?branch=shared-attrs#91a5d4e468acbec55ed7d43d9c3204e946db0463"
 dependencies = [
  "compiler_builtins",
  "fallible-iterator",

@@ -207,6 +207,7 @@ impl<R: gimli::Reader> Function<R> {
         debug_assert_eq!(abbrev.tag(), gimli::DW_TAG_subprogram);
 
         let mut name = None;
+        let mut short_backtrace = None;
         for spec in abbrev.attributes() {
             match entries.read_attribute(*spec) {
                 Ok(ref attr) => {
@@ -221,9 +222,14 @@ impl<R: gimli::Reader> Function<R> {
                                 name = unit.attr_string(attr.value()).ok();
                             }
                         }
+                        gimli::DW_AT_short_backtrace => {
+                            if short_backtrace.is_none() {
+                                short_backtrace = Some(attr.value());
+                            }
+                        }
                         gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
                             if name.is_none() {
-                                name = name_attr(attr.value(), file, unit, ctx, 16)?;
+                                name = parse_child(attr.value(), file, unit, ctx, 16)?;
                             }
                         }
                         _ => {}
@@ -409,7 +415,7 @@ impl<R: gimli::Reader> InlinedFunction<R> {
                     }
                     gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
                         if name.is_none() {
-                            name = name_attr(attr.value(), state.file, unit, state.ctx, 16)?;
+                            name = parse_child(attr.value(), state.file, unit, state.ctx, 16)?;
                         }
                     }
                     gimli::DW_AT_call_file => {
@@ -473,13 +479,13 @@ struct InlinedState<'a, R: gimli::Reader> {
     ctx: &'a Context<R>,
 }
 
-fn name_attr<R>(
+fn parse_child<R>(
     attr: gimli::AttributeValue<R>,
     mut file: DebugFile,
     unit: gimli::UnitRef<R>,
     ctx: &Context<R>,
     recursion_limit: usize,
-) -> Result<Option<R>, Error>
+) -> Result<(Option<R>, Option<u8>), Error>
 where
     R: gimli::Reader,
 {
@@ -489,20 +495,20 @@ where
 
     match attr {
         gimli::AttributeValue::UnitRef(offset) => {
-            name_entry(file, unit, offset, ctx, recursion_limit)
+            parse_nested_entry(file, unit, offset, ctx, recursion_limit)
         }
         gimli::AttributeValue::DebugInfoRef(dr) => {
             let sections = unit.dwarf;
             let (unit, offset) = ctx.find_unit(dr, file)?;
             let unit = gimli::UnitRef::new(sections, unit);
-            name_entry(file, unit, offset, ctx, recursion_limit)
+            parse_nested_entry(file, unit, offset, ctx, recursion_limit)
         }
         gimli::AttributeValue::DebugInfoRefSup(dr) => {
             if let Some(sup_sections) = unit.dwarf.sup.as_ref() {
                 file = DebugFile::Supplementary;
                 let (unit, offset) = ctx.find_unit(dr, file)?;
                 let unit = gimli::UnitRef::new(sup_sections, unit);
-                name_entry(file, unit, offset, ctx, recursion_limit)
+                parse_nested_entry(file, unit, offset, ctx, recursion_limit)
             } else {
                 Ok(None)
             }
@@ -511,13 +517,13 @@ where
     }
 }
 
-fn name_entry<R>(
+fn parse_nested_entry<R>(
     file: DebugFile,
     unit: gimli::UnitRef<R>,
     offset: gimli::UnitOffset<R::Offset>,
     ctx: &Context<R>,
     recursion_limit: usize,
-) -> Result<Option<R>, Error>
+) -> Result<(Option<R>, Option<u8>), Error>
 where
     R: gimli::Reader,
 {
@@ -529,19 +535,23 @@ where
     };
 
     let mut name = None;
+    let mut short_backtrace = None;
     let mut next = None;
     for spec in abbrev.attributes() {
         match entries.read_attribute(*spec) {
             Ok(ref attr) => match attr.name() {
-                gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name => {
-                    if let Ok(val) = unit.attr_string(attr.value()) {
-                        return Ok(Some(val));
-                    }
-                }
-                gimli::DW_AT_name => {
+                gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name if name.is_none() => {
                     if let Ok(val) = unit.attr_string(attr.value()) {
                         name = Some(val);
                     }
+                }
+                gimli::DW_AT_name if name.is_none() => {
+                    if let Ok(val) = unit.attr_string(attr.value()) {
+                        name = Some(val);
+                    }
+                }
+                gimli::DW_AT_short_backtrace if short_backtrace.is_none() {
+                    short_backtrace = Some(attr.value());
                 }
                 gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
                     next = Some(attr.value());
@@ -552,13 +562,13 @@ where
         }
     }
 
-    if name.is_some() {
-        return Ok(name);
+    if name.is_some() && short_backtrace.is_some() {
+        return Ok((name, short_backtrace));
     }
 
     if let Some(next) = next {
-        return name_attr(next, file, unit, ctx, recursion_limit - 1);
+        return parse_child(next, file, unit, ctx, recursion_limit - 1);
     }
 
-    Ok(None)
+    Ok((name, short_backtrace))
 }

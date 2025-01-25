@@ -1,6 +1,8 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::ops::ControlFlow;
+use gimli::{ContinueKind, DebuggingInformationEntry, UnitRef};
 
 use crate::lazy::LazyResult;
 use crate::maybe_small;
@@ -202,46 +204,42 @@ impl<R: gimli::Reader> Function<R> {
         ctx: &Context<R>,
     ) -> Result<Self, Error> {
         let mut entries = unit.entries_raw(Some(dw_die_offset))?;
-        let depth = entries.next_depth();
+        // let depth = entries.next_depth();
         let abbrev = entries.read_abbreviation()?.unwrap();
         debug_assert_eq!(abbrev.tag(), gimli::DW_TAG_subprogram);
 
         let mut name = None;
-        for spec in abbrev.attributes() {
-            match entries.read_attribute(*spec) {
-                Ok(ref attr) => {
-                    match attr.name() {
-                        gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name => {
-                            if let Ok(val) = unit.attr_string(attr.value()) {
-                                name = Some(val);
-                            }
+        unit.shared_attrs(dw_die_offset, 16, None, |die, _depth| {
+            let mut attrs = die.attrs();
+            while let Some(attr) = attrs.next()? {
+                match attr.name() {
+                    gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name => {
+                        if let Ok(val) = unit.attr_string(attr.value()) {
+                            name = Some(val);
                         }
-                        gimli::DW_AT_name => {
-                            if name.is_none() {
-                                name = unit.attr_string(attr.value()).ok();
-                            }
-                        }
-                        gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
-                            if name.is_none() {
-                                name = name_attr(attr.value(), file, unit, ctx, 16)?;
-                            }
-                        }
-                        _ => {}
-                    };
+                    }
+                    gimli::DW_AT_name => {
+                        name = unit.attr_string(attr.value()).ok();
+                    }
+                    _ => {}
                 }
-                Err(e) => return Err(e),
             }
-        }
+            Ok(if name.is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(ContinueKind::Recurse)
+            })
+        })?;
 
         let mut state = InlinedState {
             entries,
             functions: Vec::new(),
             addresses: Vec::new(),
-            file,
-            unit,
+            // file,
+            // unit,
             ctx,
         };
-        Function::parse_children(&mut state, depth, 0)?;
+        Function::parse_children(&mut state, unit, dw_die_offset, 0)?;
 
         // Sort ranges in "breadth-first traversal order", i.e. first by call_depth
         // and then by range.begin. This allows finding the range containing an
@@ -277,35 +275,24 @@ impl<R: gimli::Reader> Function<R> {
 
     fn parse_children(
         state: &mut InlinedState<R>,
-        depth: isize,
-        inlined_depth: usize,
+        unit: UnitRef<'_, R>,
+        dw_die_offset: gimli::UnitOffset<R::Offset>,
+        mut inlined_depth: usize,
     ) -> Result<(), Error> {
-        loop {
-            let dw_die_offset = state.entries.next_offset();
-            let next_depth = state.entries.next_depth();
-            if next_depth <= depth {
-                return Ok(());
+        unit.shared_attrs(dw_die_offset, 16, None, |die, depth| match die.tag() {
+            gimli::DW_TAG_inlined_subroutine => {
+                InlinedFunction::parse(
+                    state,
+                    unit,
+                    die,
+                    /*abbrev, next_depth,*/ inlined_depth,
+                )?;
+                // TODO: is this right? maybe it should only get incremented at the top level, not when recursing?
+                inlined_depth += 1;
+                Ok(ControlFlow::Continue(ContinueKind::Recurse))
             }
-            if let Some(abbrev) = state.entries.read_abbreviation()? {
-                match abbrev.tag() {
-                    gimli::DW_TAG_subprogram => {
-                        Function::skip(&mut state.entries, abbrev, next_depth)?;
-                    }
-                    gimli::DW_TAG_inlined_subroutine => {
-                        InlinedFunction::parse(
-                            state,
-                            dw_die_offset,
-                            abbrev,
-                            next_depth,
-                            inlined_depth,
-                        )?;
-                    }
-                    _ => {
-                        state.entries.skip_attributes(abbrev.attributes())?;
-                    }
-                }
-            }
-        }
+            _ => Ok(ControlFlow::Continue(ContinueKind::Sibling)),
+        })
     }
 
     fn skip(
@@ -365,84 +352,84 @@ impl<R: gimli::Reader> Function<R> {
 impl<R: gimli::Reader> InlinedFunction<R> {
     fn parse(
         state: &mut InlinedState<R>,
-        dw_die_offset: gimli::UnitOffset<R::Offset>,
-        abbrev: &gimli::Abbreviation,
-        depth: isize,
+        unit: gimli::UnitRef<'_, R>,
+        // dw_die_offset: gimli::UnitOffset<R::Offset>,
+        die: &DebuggingInformationEntry<'_, '_, R>,
+        // abbrev: &gimli::Abbreviation,
+        // depth: isize,
         inlined_depth: usize,
     ) -> Result<(), Error> {
-        let unit = state.unit;
+        // let unit = state.unit;
         let mut ranges = RangeAttributes::default();
         let mut name = None;
         let mut call_file = None;
         let mut call_line = 0;
         let mut call_column = 0;
-        for spec in abbrev.attributes() {
-            match state.entries.read_attribute(*spec) {
-                Ok(ref attr) => match attr.name() {
-                    gimli::DW_AT_low_pc => match attr.value() {
-                        gimli::AttributeValue::Addr(val) => ranges.low_pc = Some(val),
-                        gimli::AttributeValue::DebugAddrIndex(index) => {
-                            ranges.low_pc = Some(unit.address(index)?);
-                        }
-                        _ => {}
-                    },
-                    gimli::DW_AT_high_pc => match attr.value() {
-                        gimli::AttributeValue::Addr(val) => ranges.high_pc = Some(val),
-                        gimli::AttributeValue::DebugAddrIndex(index) => {
-                            ranges.high_pc = Some(unit.address(index)?);
-                        }
-                        gimli::AttributeValue::Udata(val) => ranges.size = Some(val),
-                        _ => {}
-                    },
-                    gimli::DW_AT_ranges => {
-                        ranges.ranges_offset = unit.attr_ranges_offset(attr.value())?;
-                    }
-                    gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name => {
-                        if let Ok(val) = unit.attr_string(attr.value()) {
-                            name = Some(val);
-                        }
-                    }
-                    gimli::DW_AT_name => {
-                        if name.is_none() {
-                            name = unit.attr_string(attr.value()).ok();
-                        }
-                    }
-                    gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
-                        if name.is_none() {
-                            name = name_attr(attr.value(), state.file, unit, state.ctx, 16)?;
-                        }
-                    }
-                    gimli::DW_AT_call_file => {
-                        // There is a spec issue [1] with how DW_AT_call_file is specified in DWARF 5.
-                        // Before, a file index of 0 would indicate no source file, however in
-                        // DWARF 5 this could be a valid index into the file table.
-                        //
-                        // Implementations such as LLVM generates a file index of 0 when DWARF 5 is
-                        // used.
-                        //
-                        // Thus, if we see a version of 5 or later, treat a file index of 0 as such.
-                        // [1]: http://wiki.dwarfstd.org/index.php?title=DWARF5_Line_Table_File_Numbers
-                        if let gimli::AttributeValue::FileIndex(fi) = attr.value() {
-                            if fi > 0 || unit.header.version() >= 5 {
-                                call_file = Some(fi);
-                            }
-                        }
-                    }
-                    gimli::DW_AT_call_line => {
-                        call_line = attr.udata_value().unwrap_or(0) as u32;
-                    }
-                    gimli::DW_AT_call_column => {
-                        call_column = attr.udata_value().unwrap_or(0) as u32;
+        let mut attrs = die.attrs();
+        while let Some(attr) = attrs.next()? {
+            match attr.name() {
+                gimli::DW_AT_low_pc => match attr.value() {
+                    gimli::AttributeValue::Addr(val) => ranges.low_pc = Some(val),
+                    gimli::AttributeValue::DebugAddrIndex(index) => {
+                        ranges.low_pc = Some(unit.address(index)?);
                     }
                     _ => {}
                 },
-                Err(e) => return Err(e),
+                gimli::DW_AT_high_pc => match attr.value() {
+                    gimli::AttributeValue::Addr(val) => ranges.high_pc = Some(val),
+                    gimli::AttributeValue::DebugAddrIndex(index) => {
+                        ranges.high_pc = Some(unit.address(index)?);
+                    }
+                    gimli::AttributeValue::Udata(val) => ranges.size = Some(val),
+                    _ => {}
+                },
+                gimli::DW_AT_ranges => {
+                    ranges.ranges_offset = unit.attr_ranges_offset(attr.value())?;
+                }
+                gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name => {
+                    if let Ok(val) = unit.attr_string(attr.value()) {
+                        name = Some(val);
+                    }
+                }
+                gimli::DW_AT_name => {
+                    if name.is_none() {
+                        name = unit.attr_string(attr.value()).ok();
+                    }
+                }
+                // gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
+                //     if name.is_none() {
+                //         name = name_attr(attr.value(), state.file, unit, state.ctx, 16)?;
+                //     }
+                // }
+                gimli::DW_AT_call_file => {
+                    // There is a spec issue [1] with how DW_AT_call_file is specified in DWARF 5.
+                    // Before, a file index of 0 would indicate no source file, however in
+                    // DWARF 5 this could be a valid index into the file table.
+                    //
+                    // Implementations such as LLVM generates a file index of 0 when DWARF 5 is
+                    // used.
+                    //
+                    // Thus, if we see a version of 5 or later, treat a file index of 0 as such.
+                    // [1]: http://wiki.dwarfstd.org/index.php?title=DWARF5_Line_Table_File_Numbers
+                    if let gimli::AttributeValue::FileIndex(fi) = attr.value() {
+                        if fi > 0 || unit.header.version() >= 5 {
+                            call_file = Some(fi);
+                        }
+                    }
+                }
+                gimli::DW_AT_call_line => {
+                    call_line = attr.udata_value().unwrap_or(0) as u32;
+                }
+                gimli::DW_AT_call_column => {
+                    call_column = attr.udata_value().unwrap_or(0) as u32;
+                }
+                _ => {}
             }
         }
 
         let function_index = state.functions.len();
         state.functions.push(InlinedFunction {
-            dw_die_offset,
+            dw_die_offset: die.offset(),
             name,
             call_file,
             call_line,
@@ -457,7 +444,10 @@ impl<R: gimli::Reader> InlinedFunction<R> {
             });
         })?;
 
-        Function::parse_children(state, depth, inlined_depth + 1)
+        Ok(())
+        // Ok(ControlFlow::Continue(ContinueKind::Recurse))
+
+        // Function::parse_children(state, depth, inlined_depth + 1)
     }
 }
 
@@ -468,8 +458,8 @@ struct InlinedState<'a, R: gimli::Reader> {
     addresses: Vec<InlinedFunctionAddress>,
 
     // Constant fields.
-    file: DebugFile,
-    unit: gimli::UnitRef<'a, R>,
+    // file: DebugFile,
+    // unit: gimli::UnitRef<'a, R>,
     ctx: &'a Context<R>,
 }
 

@@ -35,6 +35,7 @@ fn correctness() {
         "correctness::small::test_function",
     );
     test(auxiliary::foo as u64, "auxiliary::foo");
+    test(addr2line::Context::<gimli::EndianSlice<gimli::LittleEndian>>::from_dwarf as u64, "addr2line::Context<R>::from_dwarf");
 }
 
 mod small {

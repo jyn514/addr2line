@@ -219,7 +219,9 @@ impl<R: gimli::Reader> Function<R> {
                         }
                     }
                     gimli::DW_AT_name => {
-                        name = unit.attr_string(attr.value()).ok();
+                        if name.is_none() {
+                            name = unit.attr_string(attr.value()).ok();
+                        }
                     }
                     _ => {}
                 }
@@ -529,8 +531,10 @@ where
                     }
                 }
                 gimli::DW_AT_name => {
-                    if let Ok(val) = unit.attr_string(attr.value()) {
-                        name = Some(val);
+                    if name.is_none() {
+                        if let Ok(val) = unit.attr_string(attr.value()) {
+                            name = Some(val);
+                        }
                     }
                 }
                 gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {

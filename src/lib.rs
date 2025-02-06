@@ -47,7 +47,7 @@ use core::ops::ControlFlow;
 use crate::function::{Function, Functions, InlinedFunction, LazyFunctions};
 use crate::line::{LazyLines, LineLocationRangeIter, Lines};
 use crate::lookup::{LoopingLookup, SimpleLookup};
-use crate::unit::{ResUnit, ResUnits, SupUnits};
+use crate::unit::{ResUnit, ResUnits};
 
 #[cfg(feature = "smallvec")]
 mod maybe_small {
@@ -83,7 +83,6 @@ type Error = gimli::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DebugFile {
     Primary,
-    Supplementary,
     Dwo,
 }
 
@@ -94,7 +93,6 @@ enum DebugFile {
 pub struct Context<R: gimli::Reader> {
     sections: Arc<gimli::Dwarf<R>>,
     units: ResUnits<R>,
-    sup_units: SupUnits<R>,
 }
 
 impl<R: gimli::Reader> Context<R> {
@@ -146,15 +144,9 @@ impl<R: gimli::Reader> Context<R> {
     #[inline]
     pub fn from_arc_dwarf(sections: Arc<gimli::Dwarf<R>>) -> Result<Context<R>, Error> {
         let units = ResUnits::parse(&sections)?;
-        let sup_units = if let Some(sup) = sections.sup.as_ref() {
-            SupUnits::parse(sup)?
-        } else {
-            SupUnits::default()
-        };
         Ok(Context {
             sections,
             units,
-            sup_units,
         })
     }
 }
@@ -333,26 +325,6 @@ impl<R: gimli::Reader> Context<R> {
             unit.parse_inlined_functions(self).skip_all_loads()?;
         }
         Ok(())
-    }
-}
-
-impl<R: gimli::Reader> Context<R> {
-    // Find the unit containing the given offset, and convert the offset into a unit offset.
-    fn find_unit(
-        &self,
-        offset: gimli::DebugInfoOffset<R::Offset>,
-        file: DebugFile,
-    ) -> Result<(&gimli::Unit<R>, gimli::UnitOffset<R::Offset>), Error> {
-        let unit = match file {
-            DebugFile::Primary => self.units.find_offset(offset)?,
-            DebugFile::Supplementary => self.sup_units.find_offset(offset)?,
-            DebugFile::Dwo => return Err(gimli::Error::NoEntryAtGivenOffset),
-        };
-
-        let unit_offset = offset
-            .to_unit_offset(&unit.header)
-            .ok_or(gimli::Error::NoEntryAtGivenOffset)?;
-        Ok((unit, unit_offset))
     }
 }
 

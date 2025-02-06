@@ -6,7 +6,7 @@ use gimli::{ContinueKind, DebuggingInformationEntry, UnitRef};
 
 use crate::lazy::LazyResult;
 use crate::maybe_small;
-use crate::{Context, DebugFile, Error, RangeAttributes};
+use crate::{Error, RangeAttributes};
 
 pub(crate) struct LazyFunctions<R: gimli::Reader>(LazyResult<Functions<R>>);
 
@@ -56,12 +56,10 @@ impl<R: gimli::Reader> LazyFunction<R> {
 
     pub(crate) fn borrow(
         &self,
-        file: DebugFile,
         unit: gimli::UnitRef<R>,
-        ctx: &Context<R>,
     ) -> Result<&Function<R>, Error> {
         self.lazy
-            .borrow_with(|| Function::parse(self.dw_die_offset, file, unit, ctx))
+            .borrow_with(|| Function::parse(self.dw_die_offset, unit))
             .as_ref()
             .map_err(Error::clone)
     }
@@ -185,12 +183,10 @@ impl<R: gimli::Reader> Functions<R> {
 
     pub(crate) fn parse_inlined_functions(
         &self,
-        file: DebugFile,
         unit: gimli::UnitRef<R>,
-        ctx: &Context<R>,
     ) -> Result<(), Error> {
         for function in &*self.functions {
-            function.borrow(file, unit, ctx)?;
+            function.borrow(unit)?;
         }
         Ok(())
     }
@@ -199,9 +195,7 @@ impl<R: gimli::Reader> Functions<R> {
 impl<R: gimli::Reader> Function<R> {
     fn parse(
         dw_die_offset: gimli::UnitOffset<R::Offset>,
-        file: DebugFile,
         unit: gimli::UnitRef<R>,
-        ctx: &Context<R>,
     ) -> Result<Self, Error> {
         let mut entries = unit.entries_raw(Some(dw_die_offset))?;
         // let depth = entries.next_depth();
@@ -234,12 +228,8 @@ impl<R: gimli::Reader> Function<R> {
         })?;
 
         let mut state = InlinedState {
-            entries,
             functions: Vec::new(),
             addresses: Vec::new(),
-            // file,
-            // unit,
-            ctx,
         };
         Function::parse_children(&mut state, unit, dw_die_offset, 0)?;
 
@@ -281,13 +271,13 @@ impl<R: gimli::Reader> Function<R> {
         dw_die_offset: gimli::UnitOffset<R::Offset>,
         mut inlined_depth: usize,
     ) -> Result<(), Error> {
-        unit.shared_attrs(dw_die_offset, 16, None, |die, depth| match die.tag() {
+        unit.shared_attrs(dw_die_offset, 16, None, |die, _depth| match die.tag() {
             gimli::DW_TAG_inlined_subroutine => {
                 InlinedFunction::parse(
                     state,
                     unit,
                     die,
-                    /*abbrev, next_depth,*/ inlined_depth,
+                    inlined_depth,
                 )?;
                 // TODO: is this right? maybe it should only get incremented at the top level, not when recursing?
                 inlined_depth += 1;
@@ -295,21 +285,6 @@ impl<R: gimli::Reader> Function<R> {
             }
             _ => Ok(ControlFlow::Continue(ContinueKind::Sibling)),
         })
-    }
-
-    fn skip(
-        entries: &mut gimli::EntriesRaw<'_, '_, R>,
-        abbrev: &gimli::Abbreviation,
-        depth: isize,
-    ) -> Result<(), Error> {
-        // TODO: use DW_AT_sibling
-        entries.skip_attributes(abbrev.attributes())?;
-        while entries.next_depth() > depth {
-            if let Some(abbrev) = entries.read_abbreviation()? {
-                entries.skip_attributes(abbrev.attributes())?;
-            }
-        }
-        Ok(())
     }
 
     /// Build the list of inlined functions that contain `probe`.
@@ -453,106 +428,8 @@ impl<R: gimli::Reader> InlinedFunction<R> {
     }
 }
 
-struct InlinedState<'a, R: gimli::Reader> {
+struct InlinedState<R: gimli::Reader> {
     // Mutable fields.
-    entries: gimli::EntriesRaw<'a, 'a, R>,
     functions: Vec<InlinedFunction<R>>,
     addresses: Vec<InlinedFunctionAddress>,
-
-    // Constant fields.
-    // file: DebugFile,
-    // unit: gimli::UnitRef<'a, R>,
-    ctx: &'a Context<R>,
-}
-
-fn name_attr<R>(
-    attr: gimli::AttributeValue<R>,
-    mut file: DebugFile,
-    unit: gimli::UnitRef<R>,
-    ctx: &Context<R>,
-    recursion_limit: usize,
-) -> Result<Option<R>, Error>
-where
-    R: gimli::Reader,
-{
-    if recursion_limit == 0 {
-        return Ok(None);
-    }
-
-    match attr {
-        gimli::AttributeValue::UnitRef(offset) => {
-            name_entry(file, unit, offset, ctx, recursion_limit)
-        }
-        gimli::AttributeValue::DebugInfoRef(dr) => {
-            let sections = unit.dwarf;
-            let (unit, offset) = ctx.find_unit(dr, file)?;
-            let unit = gimli::UnitRef::new(sections, unit);
-            name_entry(file, unit, offset, ctx, recursion_limit)
-        }
-        gimli::AttributeValue::DebugInfoRefSup(dr) => {
-            if let Some(sup_sections) = unit.dwarf.sup.as_ref() {
-                file = DebugFile::Supplementary;
-                let (unit, offset) = ctx.find_unit(dr, file)?;
-                let unit = gimli::UnitRef::new(sup_sections, unit);
-                name_entry(file, unit, offset, ctx, recursion_limit)
-            } else {
-                Ok(None)
-            }
-        }
-        _ => Ok(None),
-    }
-}
-
-fn name_entry<R>(
-    file: DebugFile,
-    unit: gimli::UnitRef<R>,
-    offset: gimli::UnitOffset<R::Offset>,
-    ctx: &Context<R>,
-    recursion_limit: usize,
-) -> Result<Option<R>, Error>
-where
-    R: gimli::Reader,
-{
-    let mut entries = unit.entries_raw(Some(offset))?;
-    let abbrev = if let Some(abbrev) = entries.read_abbreviation()? {
-        abbrev
-    } else {
-        return Err(gimli::Error::NoEntryAtGivenOffset);
-    };
-
-    let mut name = None;
-    let mut next = None;
-    for spec in abbrev.attributes() {
-        match entries.read_attribute(*spec) {
-            Ok(ref attr) => match attr.name() {
-                gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name => {
-                    if let Ok(val) = unit.attr_string(attr.value()) {
-                        return Ok(Some(val));
-                    }
-                }
-                gimli::DW_AT_name => {
-                    if name.is_none() {
-                        if let Ok(val) = unit.attr_string(attr.value()) {
-                            name = Some(val);
-                        }
-                    }
-                }
-                gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
-                    next = Some(attr.value());
-                }
-                _ => {}
-            },
-            Err(e) => return Err(e),
-        }
-    }
-
-    if name.is_some() {
-        return Ok(name);
-    }
-
-    if let Some(next) = next {
-        return name_attr(next, file, unit, ctx, recursion_limit - 1);
-    }
-
-    Ok(None)
 }

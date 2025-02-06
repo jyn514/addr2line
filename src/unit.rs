@@ -17,7 +17,6 @@ pub(crate) struct UnitRange {
 }
 
 pub(crate) struct ResUnit<R: gimli::Reader> {
-    offset: gimli::DebugInfoOffset<R::Offset>,
     dw_unit: gimli::Unit<R>,
     pub(crate) lang: Option<gimli::DwLang>,
     lines: LazyLines,
@@ -136,10 +135,10 @@ impl<R: gimli::Reader> ResUnit<R> {
         ctx: &'ctx Context<R>,
     ) -> LookupResult<impl LookupContinuation<Output = Result<(), Error>, Buf = R> + 'unit> {
         self.dwarf_and_unit(ctx).map(move |r| {
-            let (file, unit) = r?;
+            let (_, unit) = r?;
             self.functions
                 .borrow(unit)?
-                .parse_inlined_functions(file, unit, ctx)
+                .parse_inlined_functions(unit)
         })
     }
 
@@ -178,13 +177,13 @@ impl<R: gimli::Reader> ResUnit<R> {
         >,
     > {
         self.dwarf_and_unit(ctx).map(move |r| {
-            let (file, unit) = r?;
+            let (_, unit) = r?;
             let functions = self.functions.borrow(unit)?;
             let function = match functions.find_address(probe) {
                 Some(address) => {
                     let function_index = functions.addresses[address].function;
                     let function = &functions.functions[function_index];
-                    Some(function.borrow(file, unit, ctx)?)
+                    Some(function.borrow(unit)?)
                 }
                 None => None,
             };
@@ -343,7 +342,6 @@ impl<R: gimli::Reader> ResUnits<R> {
             }
 
             res_units.push(ResUnit {
-                offset,
                 dw_unit,
                 lang,
                 lines,
@@ -371,20 +369,6 @@ impl<R: gimli::Reader> ResUnits<R> {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &ResUnit<R>> {
         self.units.iter()
-    }
-
-    pub(crate) fn find_offset(
-        &self,
-        offset: gimli::DebugInfoOffset<R::Offset>,
-    ) -> Result<&gimli::Unit<R>, Error> {
-        match self
-            .units
-            .binary_search_by_key(&offset.0, |unit| unit.offset.0)
-        {
-            // There is never a DIE at the unit offset or before the first unit.
-            Ok(_) | Err(0) => Err(gimli::Error::NoEntryAtGivenOffset),
-            Err(i) => Ok(&self.units[i - 1].dw_unit),
-        }
     }
 
     /// Finds the CUs for the function address given.
@@ -471,58 +455,6 @@ struct DwoUnit<R: gimli::Reader> {
 impl<R: gimli::Reader> DwoUnit<R> {
     fn unit_ref(&self) -> gimli::UnitRef<R> {
         gimli::UnitRef::new(&self.sections, &self.dw_unit)
-    }
-}
-
-pub(crate) struct SupUnit<R: gimli::Reader> {
-    offset: gimli::DebugInfoOffset<R::Offset>,
-    dw_unit: gimli::Unit<R>,
-}
-
-pub(crate) struct SupUnits<R: gimli::Reader> {
-    units: Box<[SupUnit<R>]>,
-}
-
-impl<R: gimli::Reader> Default for SupUnits<R> {
-    fn default() -> Self {
-        SupUnits {
-            units: Box::default(),
-        }
-    }
-}
-
-impl<R: gimli::Reader> SupUnits<R> {
-    pub(crate) fn parse(sections: &gimli::Dwarf<R>) -> Result<Self, Error> {
-        let mut sup_units = Vec::new();
-        let mut units = sections.units();
-        while let Some(header) = units.next()? {
-            let offset = match header.offset().as_debug_info_offset() {
-                Some(offset) => offset,
-                None => continue,
-            };
-            let dw_unit = match sections.unit(header) {
-                Ok(dw_unit) => dw_unit,
-                Err(_) => continue,
-            };
-            sup_units.push(SupUnit { dw_unit, offset });
-        }
-        Ok(SupUnits {
-            units: sup_units.into_boxed_slice(),
-        })
-    }
-
-    pub(crate) fn find_offset(
-        &self,
-        offset: gimli::DebugInfoOffset<R::Offset>,
-    ) -> Result<&gimli::Unit<R>, Error> {
-        match self
-            .units
-            .binary_search_by_key(&offset.0, |unit| unit.offset.0)
-        {
-            // There is never a DIE at the unit offset or before the first unit.
-            Ok(_) | Err(0) => Err(gimli::Error::NoEntryAtGivenOffset),
-            Err(i) => Ok(&self.units[i - 1].dw_unit),
-        }
     }
 }
 

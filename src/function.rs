@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::ops::ControlFlow;
-use gimli::{ContinueKind, DebuggingInformationEntry};
+use gimli::DebuggingInformationEntry;
 
 use crate::lazy::LazyResult;
 use crate::maybe_small;
@@ -200,10 +200,10 @@ fn parse_name<R: gimli::Reader>(
     //
     die: &DebuggingInformationEntry<'_, '_, R>,
     unit: gimli::UnitRef<R>,
-    cache: &gimli::SharedAttrsCache<R>,
+    cache: &mut gimli::SharedAttrsCache<R>,
 ) -> Result<Option<R>, Error> {
     let mut name = None;
-    unit.shared_attrs(die, 16, Some(cache), |die, _depth| {
+    unit.shared_attrs(die, &unit.dwarf, 16, Some(cache), |die, _depth| {
         let mut attrs = die.attrs();
         while let Some(attr) = attrs.next()? {
             match attr.name() {
@@ -226,7 +226,7 @@ fn parse_name<R: gimli::Reader>(
         Ok(if name.is_some() {
             ControlFlow::Break(())
         } else {
-            ControlFlow::Continue(ContinueKind::Recurse)
+            ControlFlow::Continue(())
         })
     })?;
     Ok(name)
@@ -240,8 +240,8 @@ impl<R: gimli::Reader> Function<R> {
         let mut cursor = unit.entries_at_offset(dw_die_offset)?;
         let (initial_delta, die) = cursor.next_dfs()?.ok_or(Error::NoEntryAtGivenOffset)?;
         assert_eq!(initial_delta, 0);
-        let cache = gimli::SharedAttrsCache::from_dwarf(unit.dwarf)?; 
-        let name = parse_name(&die, unit, &cache)?;
+        let mut cache = gimli::SharedAttrsCache::from_dwarf(unit.dwarf)?; 
+        let name = parse_name(&die, unit, &mut cache)?;
 
         let mut state = InlinedState {
             functions: Vec::new(),
@@ -376,7 +376,7 @@ impl<R: gimli::Reader> InlinedFunction<R> {
         state: &mut InlinedState<R>,
     ) -> Result<(), Error> {
         let die = state.cursor.current().ok_or(Error::NoEntryAtGivenOffset)?;
-        let name = parse_name(die, state.unit, &state.cache)?;
+        let name = parse_name(die, state.unit, &mut state.cache)?;
         // std::eprintln!("inlined function: {}", name.as_ref().unwrap().to_string_lossy().unwrap());
 
         let mut ranges = RangeAttributes::default();

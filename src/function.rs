@@ -245,6 +245,9 @@ impl<R: gimli::Reader> Function<R> {
         };
         Function::parse_children(&mut state, depth, 0)?;
         std::dbg!(&state.functions, &state.addresses);
+        for f in &state.functions {
+            std::eprintln!("{}", f.name.as_ref().unwrap().to_string_lossy().unwrap());
+        }
 
 
         // Sort ranges in "breadth-first traversal order", i.e. first by call_depth

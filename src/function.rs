@@ -197,10 +197,11 @@ impl<R: gimli::Reader> Function<R> {
         dw_die_offset: gimli::UnitOffset<R::Offset>,
         unit: gimli::UnitRef<R>,
     ) -> Result<Self, Error> {
-        let mut entries = unit.entries_raw(Some(dw_die_offset))?;
+        // let mut entries = unit.entries_raw(Some(dw_die_offset))?;
         // let depth = entries.next_depth();
-        let abbrev = entries.read_abbreviation()?.unwrap();
-        debug_assert_eq!(abbrev.tag(), gimli::DW_TAG_subprogram);
+        // let abbrev = entries.read_abbreviation()?.unwrap();
+        // debug_assert_eq!(abbrev.tag(), gimli::DW_TAG_subprogram);
+        // let mut entries = unit.entry(dw_die_offset)?;
 
         let mut name = None;
         unit.shared_attrs(dw_die_offset, 16, None, |die, _depth| {
@@ -220,10 +221,14 @@ impl<R: gimli::Reader> Function<R> {
                     _ => {}
                 }
             }
+            // let mut tags = die.tags();
+            // while let Some(attr) = tags.next()? {
+            // }
             Ok(if name.is_some() {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(ContinueKind::Recurse)
+                // Ok(ControlFlow::Continue(ContinueKind::Recurse))
             })
         })?;
 
@@ -271,20 +276,25 @@ impl<R: gimli::Reader> Function<R> {
         dw_die_offset: gimli::UnitOffset<R::Offset>,
         mut inlined_depth: usize,
     ) -> Result<(), Error> {
-        unit.shared_attrs(dw_die_offset, 16, None, |die, _depth| match die.tag() {
-            gimli::DW_TAG_inlined_subroutine => {
-                InlinedFunction::parse(
-                    state,
-                    unit,
-                    die,
-                    inlined_depth,
-                )?;
-                // TODO: is this right? maybe it should only get incremented at the top level, not when recursing?
-                inlined_depth += 1;
-                Ok(ControlFlow::Continue(ContinueKind::Recurse))
-            }
-            _ => Ok(ControlFlow::Continue(ContinueKind::Sibling)),
-        })
+        let cursor = unit.entries_at_offset(dw_die_offset)?;
+        let current_depth = 0;
+        // while let Some(
+        // unit.shared_attrs(dw_die_offset, 16, None, |die, _depth| {
+        //     println!("die: {}", die.tag());
+        //     match die.tag() {
+        //     gimli::DW_TAG_inlined_subroutine => {
+        //         InlinedFunction::parse(
+        //             state,
+        //             unit,
+        //             die,
+        //             inlined_depth,
+        //         )?;
+        //         // TODO: is this right? maybe it should only get incremented at the top level, not when recursing?
+        //         inlined_depth += 1;
+        //         Ok(ControlFlow::Continue(ContinueKind::Recurse))
+        //     }
+        //     _ => Ok(ControlFlow::Continue(ContinueKind::Recurse)),
+        // }})
     }
 
     /// Build the list of inlined functions that contain `probe`.
@@ -343,6 +353,7 @@ impl<R: gimli::Reader> InlinedFunction<R> {
         let mut call_line = 0;
         let mut call_column = 0;
         let mut attrs = die.attrs();
+        std::dbg!(&attrs);
         while let Some(attr) = attrs.next()? {
             match attr.name() {
                 gimli::DW_AT_low_pc => match attr.value() {
@@ -373,11 +384,6 @@ impl<R: gimli::Reader> InlinedFunction<R> {
                         name = unit.attr_string(attr.value()).ok();
                     }
                 }
-                // gimli::DW_AT_abstract_origin | gimli::DW_AT_specification => {
-                //     if name.is_none() {
-                //         name = name_attr(attr.value(), state.file, unit, state.ctx, 16)?;
-                //     }
-                // }
                 gimli::DW_AT_call_file => {
                     // There is a spec issue [1] with how DW_AT_call_file is specified in DWARF 5.
                     // Before, a file index of 0 would indicate no source file, however in

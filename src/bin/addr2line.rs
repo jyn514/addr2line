@@ -178,7 +178,7 @@ fn main() {
         sup: matches.get_one::<PathBuf>("sup"),
     };
 
-    let ctx = Loader::new_with_sup(opts.exe, opts.sup).unwrap();
+    let ctx = Loader::new_with_sup(opts.exe, opts.sup).unwrap_or_else(|err| panic!("failed to load {} with sup {:?}: {:?}", opts.exe.display(), opts.sup, err));
 
     let stdin = std::io::stdin();
     let addrs = if matches.get_flag("all") {

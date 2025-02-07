@@ -199,7 +199,7 @@ impl<R: gimli::Reader> Function<R> {
         unit: gimli::UnitRef<R>,
     ) -> Result<Self, Error> {
         let mut entries = unit.entries_raw(Some(dw_die_offset))?;
-        // let depth = entries.next_depth();
+        let depth = entries.next_depth();
         let abbrev = entries.read_abbreviation()?.unwrap();
         debug_assert_eq!(abbrev.tag(), gimli::DW_TAG_subprogram);
 
@@ -229,10 +229,11 @@ impl<R: gimli::Reader> Function<R> {
         })?;
 
         let mut state = InlinedState {
+            entries,
             functions: Vec::new(),
             addresses: Vec::new(),
         };
-        Function::parse_children(&mut state, unit, dw_die_offset, 0)?;
+        Function::parse_children(&mut state, depth, 0)?;
 
         // Sort ranges in "breadth-first traversal order", i.e. first by call_depth
         // and then by range.begin. This allows finding the range containing an
@@ -268,24 +269,51 @@ impl<R: gimli::Reader> Function<R> {
 
     fn parse_children(
         state: &mut InlinedState<R>,
-        unit: UnitRef<'_, R>,
-        dw_die_offset: gimli::UnitOffset<R::Offset>,
-        mut inlined_depth: usize,
+        depth: isize,
+        inlined_depth: usize,
     ) -> Result<(), Error> {
-        unit.shared_attrs(dw_die_offset, 16, None, |die, _depth| match die.tag() {
-            gimli::DW_TAG_inlined_subroutine => {
-                InlinedFunction::parse(
-                    state,
-                    unit,
-                    die,
-                    inlined_depth,
-                )?;
-                // TODO: is this right? maybe it should only get incremented at the top level, not when recursing?
-                inlined_depth += 1;
-                Ok(ControlFlow::Continue(ContinueKind::Recurse))
+        // DIE tree
+        loop {
+            let dw_die_offset = state.entries.next_offset();
+            let next_depth = state.entries.next_depth();
+            if next_depth <= depth {
+                return Ok(());
             }
-            _ => Ok(ControlFlow::Continue(ContinueKind::Sibling)),
-        })
+            if let Some(abbrev) = state.entries.read_abbreviation()? {
+                match abbrev.tag() {
+                    gimli::DW_TAG_subprogram => {
+                        Function::skip(&mut state.entries, abbrev, next_depth)?;
+                    }
+                    gimli::DW_TAG_inlined_subroutine => {
+                        InlinedFunction::parse(
+                            state,
+                            dw_die_offset,
+                            abbrev,
+                            next_depth,
+                            inlined_depth,
+                        )?;
+                    }
+                    _ => {
+                        state.entries.skip_attributes(abbrev.attributes())?;
+                    }
+                }
+            }
+        }
+    }
+
+    fn skip(
+        entries: &mut gimli::EntriesRaw<'_, '_, R>,
+        abbrev: &gimli::Abbreviation,
+        depth: isize,
+    ) -> Result<(), Error> {
+        // TODO: use DW_AT_sibling
+        entries.skip_attributes(abbrev.attributes())?;
+        while entries.next_depth() > depth {
+            if let Some(abbrev) = entries.read_abbreviation()? {
+                entries.skip_attributes(abbrev.attributes())?;
+            }
+        }
+        Ok(())
     }
 
     /// Build the list of inlined functions that contain `probe`.
@@ -429,8 +457,9 @@ impl<R: gimli::Reader> InlinedFunction<R> {
     }
 }
 
-struct InlinedState<R: gimli::Reader> {
+struct InlinedState<'a, R: gimli::Reader> {
     // Mutable fields.
+    entries: gimli::EntriesRaw<'a, 'a, R>,
     functions: Vec<InlinedFunction<R>>,
     addresses: Vec<InlinedFunctionAddress>,
 }

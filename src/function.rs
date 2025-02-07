@@ -315,7 +315,7 @@ impl<R: gimli::Reader> Function<R> {
         };
         step_horizontal(state)?;
         // This can happen if `delta` is less than -1; see the docs for next_dfs.
-        if state.inlined_depth < 0 { return Ok(()); }
+        if state.inlined_depth <= 0 { return Ok(()); }
         // Handle the up/down loop.
         while let Some(die) = state.cursor.current() {
             // std::eprintln!("{}", die.tag());
@@ -325,7 +325,7 @@ impl<R: gimli::Reader> Function<R> {
                     InlinedFunction::parse(state)?;
                     // Handle the left step.
                     step_horizontal(state)?;
-                    if state.inlined_depth < 0 { return Ok(()); }
+                    if state.inlined_depth <= 0 { return Ok(()); }
                 }
                 _ => drop(state.cursor.next_sibling()?),  // Skip the current DIE.
             }
@@ -441,6 +441,7 @@ impl<R: gimli::Reader> InlinedFunction<R> {
             call_column,
         });
 
+        assert!(state.inlined_depth > 0, "{}", state.inlined_depth);
         ranges.for_each_range(state.unit, |range| {
             state.addresses.push(InlinedFunctionAddress {
                 range,

@@ -72,8 +72,11 @@ fn run_test(in_path: PathBuf, out_path: PathBuf, flags: &str) -> Result<(), Fail
     cmd.arg("--exe").arg(in_path).arg("--all").arg(flags);
 
     let output = cmd.output().unwrap();
-    assert!(output.status.success());
     let out_data = output.stdout;
+    let out_str = String::from_utf8_lossy(&out_data);
+    let err_str = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{} {}", out_str, err_str);
+    eprintln!("{}", err_str);
 
     if env::var_os("ADDR2LINE_TESTOUTPUT_UPDATE").is_some() {
         fs::write(out_path, &out_data).unwrap();
@@ -82,7 +85,6 @@ fn run_test(in_path: PathBuf, out_path: PathBuf, flags: &str) -> Result<(), Fail
 
     let expect_out_data = fs::read(out_path).unwrap();
     if out_data != expect_out_data {
-        let out_str = String::from_utf8_lossy(&out_data);
         let expect_out_str = String::from_utf8_lossy(&expect_out_data);
         return Err(format!(
             "\

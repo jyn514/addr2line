@@ -74,6 +74,7 @@ pub(crate) struct Function<R: gimli::Reader> {
     inlined_addresses: Box<[InlinedFunctionAddress]>,
 }
 
+#[derive(Debug)]
 pub(crate) struct InlinedFunctionAddress {
     range: gimli::Range,
     call_depth: usize,
@@ -81,6 +82,7 @@ pub(crate) struct InlinedFunctionAddress {
     function: usize,
 }
 
+#[derive(Debug)]
 pub(crate) struct InlinedFunction<R: gimli::Reader> {
     pub(crate) dw_die_offset: gimli::UnitOffset<R::Offset>,
     pub(crate) name: Option<R>,
@@ -242,6 +244,8 @@ impl<R: gimli::Reader> Function<R> {
             ctx,
         };
         Function::parse_children(&mut state, depth, 0)?;
+        std::dbg!(&state.functions, &state.addresses);
+
 
         // Sort ranges in "breadth-first traversal order", i.e. first by call_depth
         // and then by range.begin. This allows finding the range containing an

@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::ops::ControlFlow;
+use std::dbg;
 use gimli::{ContinueKind, DebuggingInformationEntry};
 
 use crate::lazy::LazyResult;
@@ -74,6 +75,7 @@ pub(crate) struct Function<R: gimli::Reader> {
     inlined_addresses: Box<[InlinedFunctionAddress]>,
 }
 
+#[derive(Debug)]
 pub(crate) struct InlinedFunctionAddress {
     range: gimli::Range,
     call_depth: usize,
@@ -81,6 +83,7 @@ pub(crate) struct InlinedFunctionAddress {
     function: usize,
 }
 
+#[derive(Debug)]
 pub(crate) struct InlinedFunction<R: gimli::Reader> {
     pub(crate) dw_die_offset: gimli::UnitOffset<R::Offset>,
     pub(crate) name: Option<R>,
@@ -234,9 +237,11 @@ impl<R: gimli::Reader> Function<R> {
         dw_die_offset: gimli::UnitOffset<R::Offset>,
         unit: gimli::UnitRef<R>,
     ) -> Result<Self, Error> {
-        let cursor = unit.entries_at_offset(dw_die_offset)?;
-        let die = cursor.current().ok_or(Error::NoEntryAtGivenOffset)?;
+        let mut cursor = unit.entries_at_offset(dw_die_offset)?;
+        let (initial_delta, die) = cursor.next_dfs()?.ok_or(Error::NoEntryAtGivenOffset)?;
+        assert_eq!(initial_delta, 0);
         let name = parse_name(&die, unit)?;
+        dbg!(name.as_ref().unwrap().to_string_lossy());
 
         let mut state = InlinedState {
             functions: Vec::new(),
@@ -246,6 +251,7 @@ impl<R: gimli::Reader> Function<R> {
             unit,
         };
         Function::parse_children(&mut state)?;
+        dbg!(&state.functions, &state.addresses);
 
         // Sort ranges in "breadth-first traversal order", i.e. first by call_depth
         // and then by range.begin. This allows finding the range containing an
@@ -300,8 +306,9 @@ impl<R: gimli::Reader> Function<R> {
         // Handle the left/right loop. Note that `parse_children` is invoked recursively by
         // `InlinedFunction::parse`.
         if let Some((delta, die)) = state.cursor.next_dfs()? {
-            state.inlined_depth += delta;
+            state.inlined_depth += dbg!(delta);
             assert!(state.inlined_depth >= 0);
+            std::eprintln!("{}", die.tag());
             if die.tag() == gimli::DW_TAG_inlined_subroutine {
                 InlinedFunction::parse(state)?
             }
@@ -315,6 +322,7 @@ impl<R: gimli::Reader> Function<R> {
             //     // Skip this sibling.
             //     continue;
             // }
+            std::eprintln!("{}", die.tag());
             match die.tag() {
                 gimli::DW_TAG_inlined_subroutine => InlinedFunction::parse(state)?,
                 _ => {},  // Skip this sibling.
@@ -395,13 +403,13 @@ impl<R: gimli::Reader> InlinedFunction<R> {
         // let unit = state.unit;
         let die = state.cursor.current().ok_or(Error::NoEntryAtGivenOffset)?;
         let name = parse_name(die, state.unit)?;
+        std::eprintln!("inlined function: {}", name.as_ref().unwrap().to_string_lossy().unwrap());
 
         let mut ranges = RangeAttributes::default();
         let mut call_file = None;
         let mut call_line = 0;
         let mut call_column = 0;
         let mut attrs = die.attrs();
-        std::dbg!(&attrs);
         while let Some(attr) = attrs.next()? {
             match attr.name() {
                 gimli::DW_AT_low_pc => match attr.value() {
@@ -460,7 +468,7 @@ impl<R: gimli::Reader> InlinedFunction<R> {
         ranges.for_each_range(state.unit, |range| {
             state.addresses.push(InlinedFunctionAddress {
                 range,
-                call_depth: state.inlined_depth as usize,
+                call_depth: dbg!(state.inlined_depth as usize),
                 function: function_index,
             });
         })?;

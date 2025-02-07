@@ -71,7 +71,7 @@ fn run_test(in_path: PathBuf, out_path: PathBuf, flags: &str) -> Result<(), Fail
     cmd.env("RUST_BACKTRACE", "1");
     cmd.arg("--exe").arg(in_path).arg("--all").arg(flags);
 
-    let output = cmd.output().unwrap();
+    let output = dbg!(cmd).output().unwrap();
     let out_data = output.stdout;
     let out_str = String::from_utf8_lossy(&out_data);
     let err_str = String::from_utf8_lossy(&output.stderr);

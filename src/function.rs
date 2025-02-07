@@ -209,6 +209,7 @@ impl<R: gimli::Reader> Function<R> {
         debug_assert_eq!(abbrev.tag(), gimli::DW_TAG_subprogram);
 
         let mut name = None;
+        std::eprintln!("parsing dwarf tag {}", abbrev.tag());
         for spec in abbrev.attributes() {
             match entries.read_attribute(*spec) {
                 Ok(ref attr) => {
@@ -244,10 +245,10 @@ impl<R: gimli::Reader> Function<R> {
             ctx,
         };
         Function::parse_children(&mut state, depth, 0)?;
-        std::dbg!(&state.functions, &state.addresses);
-        for f in &state.functions {
-            std::eprintln!("{}", f.name.as_ref().unwrap().to_string_lossy().unwrap());
-        }
+        // std::dbg!(&state.functions, &state.addresses);
+        // for f in &state.functions {
+        //     std::eprintln!("{}", f.name.as_ref().unwrap().to_string_lossy().unwrap());
+        // }
 
 
         // Sort ranges in "breadth-first traversal order", i.e. first by call_depth
@@ -383,6 +384,7 @@ impl<R: gimli::Reader> InlinedFunction<R> {
         let mut call_file = None;
         let mut call_line = 0;
         let mut call_column = 0;
+        std::eprintln!("parsing dwarf tag {}", abbrev.tag());
         for spec in abbrev.attributes() {
             match state.entries.read_attribute(*spec) {
                 Ok(ref attr) => match attr.name() {
@@ -534,6 +536,7 @@ where
     } else {
         return Err(gimli::Error::NoEntryAtGivenOffset);
     };
+    std::eprintln!("parsing dwarf tag {}", abbrev.tag());
 
     let mut name = None;
     let mut next = None;

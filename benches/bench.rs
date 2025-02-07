@@ -1,11 +1,51 @@
 use criterion::{black_box, criterion_group, criterion_main, Bencher, Criterion};
+use criterion::profiler::Profiler;
+
+use pprof::ProfilerGuard;
+
 
 use std::borrow::Cow;
 use std::env;
 use std::fs::File;
-use std::path::{self, PathBuf};
+use std::path::{self, Path, PathBuf};
 
 use object::{Object, ObjectSection, ObjectSymbol};
+
+pub struct FlamegraphProfiler<'a> {
+    frequency: std::ffi::c_int,
+    active_profiler: Option<ProfilerGuard<'a>>,
+}
+
+
+impl<'a> FlamegraphProfiler<'a> {
+    fn new(frequency: std::ffi::c_int) -> Self {
+        FlamegraphProfiler {
+            frequency,
+            active_profiler: None,
+        }
+    }
+}
+
+impl<'a> Profiler for FlamegraphProfiler<'a> {
+    fn start_profiling(&mut self, _benchmark_id: &str, _benchmark_dir: &Path) {
+        self.active_profiler = Some(ProfilerGuard::new(self.frequency).unwrap());
+    }
+
+    fn stop_profiling(&mut self, _benchmark_id: &str, benchmark_dir: &Path) {
+        std::fs::create_dir_all(dbg!(benchmark_dir)).unwrap();
+        let flamegraph_path = benchmark_dir.join("flamegraph.svg");
+        let flamegraph_file = File::create(&flamegraph_path)
+            .expect("File system error while creating flamegraph.svg");
+        if let Some(profiler) = self.active_profiler.take() {
+            profiler
+                .report()
+                .build()
+                .unwrap()
+                .flamegraph(flamegraph_file)
+                .expect("Error writing flamegraph");
+        }
+    }
+}
 
 fn release_fixture_path() -> PathBuf {
     let mut path = PathBuf::new();
@@ -243,14 +283,16 @@ fn bench_context_new_and_query_with_functions(c: &mut Criterion) {
 }
 
 criterion_group!(
-    benches,
-    bench_context_new,
-    bench_context_new_parse_lines,
-    bench_context_new_parse_functions,
-    bench_context_new_parse_inlined_functions,
-    bench_context_query_location,
-    bench_context_query_with_functions,
-    bench_context_new_and_query_location,
-    bench_context_new_and_query_with_functions,
+    name = benches;
+    config = Criterion::default().with_profiler(FlamegraphProfiler::new(100));
+    targets =
+        bench_context_new,
+        bench_context_new_parse_lines,
+        bench_context_new_parse_functions,
+        bench_context_new_parse_inlined_functions,
+        bench_context_query_location,
+        bench_context_query_with_functions,
+        bench_context_new_and_query_location,
+        bench_context_new_and_query_with_functions,
 );
 criterion_main!(benches);

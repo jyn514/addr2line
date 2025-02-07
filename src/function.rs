@@ -204,12 +204,14 @@ fn parse_name<R: gimli::Reader>(
 ) -> Result<Option<R>, Error> {
     let mut name = None;
     unit.shared_attrs(die, &unit.dwarf, 16, Some(cache), |die, _depth| {
+        std::eprintln!("parse name for {}", die.tag());
         let mut attrs = die.attrs();
         while let Some(attr) = attrs.next()? {
             match attr.name() {
                 gimli::DW_AT_linkage_name | gimli::DW_AT_MIPS_linkage_name => {
                     if let Ok(val) = unit.attr_string(attr.value()) {
                         name = Some(val);
+                        return Ok(ControlFlow::Break(()));
                     }
                 }
                 gimli::DW_AT_name => {
@@ -223,11 +225,11 @@ fn parse_name<R: gimli::Reader>(
                 _ => {}
             }
         }
-        Ok(if name.is_some() {
-            ControlFlow::Break(())
+        if name.is_some() {
+            Ok(ControlFlow::Break(()))
         } else {
-            ControlFlow::Continue(())
-        })
+            Ok(ControlFlow::Continue(()))
+        }
     })?;
     Ok(name)
 }
